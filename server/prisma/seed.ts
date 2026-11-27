@@ -23,10 +23,17 @@ import {
   VendorStatus,
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { randomBytes } from 'node:crypto';
 
 const prisma = new PrismaClient();
 
-const DEMO_PASSWORD = process.env.DEMO_PASSWORD ?? 'demo1234';
+/**
+ * Seeded accounts get a random, unguessable password that is never printed.
+ * Use the normal "Forgot password" flow to take over a seeded account locally.
+ */
+async function randomPasswordHash() {
+  return bcrypt.hash(randomBytes(32).toString('hex'), 12);
+}
 
 /** Build an IST wall-clock time as a UTC instant. */
 function ist(daysFromNow: number, hour: number, minute = 0) {
@@ -41,6 +48,10 @@ function ref(prefix: string, index: number) {
 }
 
 async function clear() {
+  if (process.env.NODE_ENV === 'production' || process.env.SEED_DEMO_DATA === 'false') {
+    throw new Error('Refusing to wipe data: seeding is disabled in this environment.');
+  }
+  await prisma.passwordResetToken.deleteMany();
   await prisma.ticketMessage.deleteMany();
   await prisma.supportTicket.deleteMany();
   await prisma.message.deleteMany();
@@ -80,7 +91,7 @@ async function clear() {
 async function main() {
   console.log('🌱 Seeding Servora…');
   await clear();
-  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
+  const passwordHash = await randomPasswordHash();
 
   /* ------------------------------- Categories ------------------------------ */
   const categories = [
@@ -741,8 +752,7 @@ async function main() {
   }
 
   console.log('✅ Seed complete');
-  console.log('   Demo logins (password: demo1234)');
-  console.log('   customer@servora.demo · vendor@servora.demo · admin@servora.demo');
+  console.log('   Seeded accounts have random passwords. Use the "Forgot password" flow to sign in.');
 }
 
 main()

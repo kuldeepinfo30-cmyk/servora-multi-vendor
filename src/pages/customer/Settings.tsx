@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { CITIES } from '@/lib/data';
 import { downloadFile, fmtDate } from '@/lib/utils';
-import { useAuth } from '@/store/auth';
+import { changePassword, useAuth } from '@/store/auth';
 import { toast } from '@/store/toast';
 import { Avatar, Badge, Button, Card, Input, Select, Switch, Tabs } from '@/components/ui/primitives';
 import { PageHeader, SectionCard } from '@/components/ui/data-display';
@@ -41,33 +41,52 @@ export default function CustomerSettings() {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' });
   const [pwErrors, setPwErrors] = useState<Record<string, string>>({});
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [prefs, setPrefs] = useState({ email: true, push: true, sms: false, offers: true, digest: false });
   const [twoFactor, setTwoFactor] = useState(false);
 
-  const saveProfile = () => {
-    const errs: Record<string, string> = {};
-    if (profile.name.trim().length < 2) errs.name = 'Enter your full name.';
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.email)) errs.email = 'Enter a valid email.';
-    if (!/^[0-9+\s-]{10,15}$/.test(profile.phone)) errs.phone = 'Enter a valid phone number.';
-    if (Object.keys(errs).length) {
-      toast.error('Check the form', Object.values(errs)[0]);
+  const saveProfile = async () => {
+    if (profile.name.trim().length < 2) {
+      toast.error('Check the form', 'Enter your full name.');
       return;
     }
-    updateProfile({ name: profile.name, email: profile.email, phone: profile.phone, city: profile.city });
-    toast.success('Profile updated', 'Your details have been saved.');
+    if (!/^[+()\-\s\d]{8,18}$/.test(profile.phone.trim())) {
+      toast.error('Check the form', 'Enter a valid phone number.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      // Email identities are fixed once verified, so only these fields are sent.
+      await updateProfile({ name: profile.name.trim(), phone: profile.phone.trim(), city: profile.city });
+      toast.success('Profile updated', 'Your details have been saved.');
+    } catch (err) {
+      toast.error('Could not save profile', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
-  const savePassword = () => {
+  const savePassword = async () => {
     const errs: Record<string, string> = {};
-    if (passwords.current.length < 4) errs.current = 'Enter your current password.';
+    if (passwords.current.length < 1) errs.current = 'Enter your current password.';
     if (passwords.next.length < 8) errs.next = 'Use at least 8 characters.';
     if (passwords.next !== passwords.confirm) errs.confirm = 'Passwords do not match.';
     setPwErrors(errs);
     if (Object.keys(errs).length) return;
-    setPasswordOpen(false);
-    setPasswords({ current: '', next: '', confirm: '' });
-    toast.success('Password changed', 'Use your new password next time you sign in.');
+    setSavingPassword(true);
+    try {
+      await changePassword({ currentPassword: passwords.current, password: passwords.next });
+      setPasswordOpen(false);
+      setPasswords({ current: '', next: '', confirm: '' });
+      setPwErrors({});
+      toast.success('Password changed', 'Use your new password next time you sign in.');
+    } catch (err) {
+      toast.error('Could not change password', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setSavingPassword(false);
+    }
   };
 
   const exportData = () => {
@@ -118,7 +137,7 @@ export default function CustomerSettings() {
                   </div>
                   <div className="grid flex-1 gap-3.5 sm:grid-cols-2">
                     <Input label="Full name" value={profile.name} onChange={(e) => setProfile((p) => ({ ...p, name: e.target.value }))} icon={<User className="h-4 w-4" />} />
-                    <Input label="Email address" type="email" value={profile.email} onChange={(e) => setProfile((p) => ({ ...p, email: e.target.value }))} icon={<Mail className="h-4 w-4" />} />
+                    <Input label="Email address" type="email" value={profile.email} readOnly hint="Email can’t be changed here. Contact support if it’s wrong." icon={<Mail className="h-4 w-4" />} />
                     <Input label="Phone number" value={profile.phone} onChange={(e) => setProfile((p) => ({ ...p, phone: e.target.value }))} icon={<Phone className="h-4 w-4" />} />
                     <Select label="City" value={profile.city} onChange={(e) => setProfile((p) => ({ ...p, city: e.target.value }))}>
                       {CITIES.map((c) => <option key={c}>{c}</option>)}
@@ -132,7 +151,7 @@ export default function CustomerSettings() {
                 </div>
                 <div className="mt-4 flex justify-end gap-2 border-t border-ink-100 pt-4">
                   <Button variant="outline" size="sm" onClick={() => toast.info('Changes discarded', 'Your saved profile was restored.')}>Discard</Button>
-                  <Button size="sm" onClick={saveProfile} iconLeft={<Check className="h-3.5 w-3.5" />}>Save changes</Button>
+                  <Button size="sm" onClick={() => void saveProfile()} loading={savingProfile} disabled={savingProfile} iconLeft={!savingProfile ? <Check className="h-3.5 w-3.5" /> : undefined}>Save changes</Button>
                 </div>
               </SectionCard>
 
@@ -154,7 +173,7 @@ export default function CustomerSettings() {
                   <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-50 text-brand-600"><KeyRound className="h-4.5 w-4.5" /></span>
                   <div className="min-w-0 flex-1">
                     <p className="text-[12.5px] font-bold text-ink-900">Password</p>
-                    <p className="text-[10.5px] text-ink-500">Last changed 3 months ago · demo1234</p>
+                    <p className="text-[10.5px] text-ink-500">Use a strong, unique password you don’t reuse elsewhere.</p>
                   </div>
                   <Button variant="outline" size="sm" onClick={() => setPasswordOpen(true)}>Change password</Button>
                 </div>
@@ -165,6 +184,29 @@ export default function CustomerSettings() {
                     <p className="text-[10.5px] text-ink-500">Add an extra layer with an authenticator app.</p>
                   </div>
                   <Switch checked={twoFactor} onChange={(v) => { setTwoFactor(v); toast.success(v ? '2FA enabled' : '2FA disabled', v ? 'Use your authenticator app on next sign-in.' : 'You can re-enable this anytime.'); }} />
+                </div>
+              </SectionCard>
+
+              <SectionCard title="Account verification" description="How you prove this account belongs to you.">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between rounded-xl border border-ink-200 px-4 py-3">
+                    <div className="min-w-0">
+                      <p className="text-[12px] font-bold text-ink-900">Email address</p>
+                      <p className="truncate text-[10.5px] text-ink-500">{user?.email}</p>
+                    </div>
+                    <Badge tone={user?.emailVerified ? 'success' : 'warning'} size="sm">
+                      {user?.emailVerified ? 'Verified' : 'Unverified'}
+                    </Badge>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl border border-ink-200 px-4 py-3">
+                    <div className="min-w-0">
+                      <p className="text-[12px] font-bold text-ink-900">Google sign-in</p>
+                      <p className="text-[10.5px] text-ink-500">{user?.googleLinked ? 'Linked to your Google account.' : 'Not connected.'}</p>
+                    </div>
+                    <Badge tone={user?.googleLinked ? 'success' : 'neutral'} size="sm">
+                      {user?.googleLinked ? 'Connected' : 'Not connected'}
+                    </Badge>
+                  </div>
                 </div>
               </SectionCard>
 
@@ -297,7 +339,7 @@ export default function CustomerSettings() {
         title="Change password"
         description="Use at least 8 characters with a mix of letters, numbers and symbols."
         icon={<KeyRound className="h-5 w-5" />}
-        footer={<><Button variant="outline" size="sm" onClick={() => setPasswordOpen(false)}>Cancel</Button><Button size="sm" onClick={savePassword}>Update password</Button></>}
+        footer={<><Button variant="outline" size="sm" onClick={() => setPasswordOpen(false)}>Cancel</Button><Button size="sm" onClick={() => void savePassword()} loading={savingPassword} disabled={savingPassword}>Update password</Button></>}
       >
         <div className="space-y-3.5">
           <Input label="Current password" type="password" value={passwords.current} onChange={(e) => setPasswords((p) => ({ ...p, current: e.target.value }))} error={pwErrors.current} />
@@ -312,8 +354,8 @@ export default function CustomerSettings() {
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => {
           setDeleteOpen(false);
-          logout();
-          toast.success('Account deleted', 'Your demo account was removed. You can sign up again anytime.');
+          void logout();
+          toast.success('Signed out', 'Your account has been deactivated. Sign in again to reactivate.');
           navigate('/');
         }}
         title="Delete your account permanently?"

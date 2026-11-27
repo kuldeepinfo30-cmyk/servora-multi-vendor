@@ -43,7 +43,7 @@ const subPageLabels: Record<string, string> = {
 };
 
 export function DashboardLayout({ role }: { role: Role }) {
-  const { user, loginAs, logout } = useAuth();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -82,12 +82,6 @@ export function DashboardLayout({ role }: { role: Role }) {
 
   const notificationHref =
     role === 'admin' ? '/admin/audit-logs' : role === 'vendor' ? '/vendor/dashboard' : '/customer/notifications';
-
-  const switchPortal = (target: Role) => {
-    const next = loginAs(target);
-    navigate(homePathForRole(target));
-    toast.info(`Viewing as ${next.name}`, `Switched to the ${target} demo account.`);
-  };
 
   const sidebarInner = (
     <>
@@ -215,7 +209,7 @@ export function DashboardLayout({ role }: { role: Role }) {
         </div>
         <button
           onClick={() => {
-            logout();
+            void logout();
             navigate('/');
             toast.success('Signed out', 'You have been securely signed out.');
           }}
@@ -276,39 +270,6 @@ export function DashboardLayout({ role }: { role: Role }) {
           </button>
 
           <ThemeSwitcher compact />
-
-          <Dropdown
-            panelClassName="w-56"
-            trigger={
-              <button className="hidden h-9 items-center gap-1.5 rounded-lg border border-ink-200 px-2.5 text-[11px] font-semibold text-ink-500 transition hover:bg-ink-50 sm:flex">
-                <LayoutGrid className="h-3.5 w-3.5" />
-                Switch portal
-                <ChevronDown className="h-3 w-3 text-ink-400" />
-              </button>
-            }
-          >
-            {(close) => (
-              <div>
-                <p className="px-3 pb-1 pt-1.5 text-[9.5px] font-bold uppercase tracking-wider text-ink-400">Demo portals</p>
-                {(['customer', 'vendor', 'admin'] as Role[]).map((r) => (
-                  <DropdownItem
-                    key={r}
-                    icon={r === 'customer' ? <User className="h-4 w-4" /> : r === 'vendor' ? <Store className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
-                    onClick={() => {
-                      close();
-                      switchPortal(r);
-                    }}
-                  >
-                    <span className="flex-1 capitalize">{r}</span>
-                    {role === r && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
-                  </DropdownItem>
-                ))}
-                <p className="border-t border-ink-100 px-3 pb-1 pt-2 text-[9.5px] leading-4 text-ink-400">
-                  Signs you into the matching demo account.
-                </p>
-              </div>
-            )}
-          </Dropdown>
 
           <Dropdown
             panelClassName="w-[360px] p-0"
@@ -414,7 +375,7 @@ export function DashboardLayout({ role }: { role: Role }) {
                   icon={<LogOut className="h-4 w-4" />}
                   onClick={() => {
                     close();
-                    logout();
+                    void logout();
                     navigate('/');
                     toast.success('Signed out', 'You have been securely signed out.');
                   }}

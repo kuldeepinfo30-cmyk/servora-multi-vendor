@@ -64,15 +64,30 @@ export class NotificationsService {
     }
 
     for (const job of jobs) {
-      try {
-        await this.queue.add(job.name, job.data);
-      } catch (error) {
-        this.logger.warn(`Queue unavailable, sending ${job.name} inline`);
-        await this.deliverInline(job.name, job.data);
-      }
+      await this.enqueue(job);
     }
 
     return { id: notificationId, queued: jobs.length };
+  }
+
+  /**
+   * BullMQ keeps commands buffered while Redis reconnects, so `queue.add` never
+   * settles when Redis is down and callers (register/login) would hang forever.
+   * Race it against a short timeout so the inline fallback above stays reachable.
+   */
+  private async enqueue(job: { name: string; data: Record<string, unknown> }) {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('queue.add timed out')), 2_000);
+    });
+    try {
+      await Promise.race([this.queue.add(job.name, job.data), timeout]);
+    } catch (error) {
+      this.logger.warn(`Queue unavailable, sending ${job.name} inline: ${(error as Error).message}`);
+      await this.deliverInline(job.name, job.data);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async deliverInline(name: string, data: Record<string, unknown>) {

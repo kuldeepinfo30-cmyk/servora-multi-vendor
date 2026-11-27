@@ -45,6 +45,9 @@ import { redisConnectionFromUrl } from './common/utils/redis-config';
         {
           ttl: (config.get<number>('THROTTLE_TTL_SECONDS') ?? 60) * 1000,
           limit: config.get<number>('THROTTLE_LIMIT') ?? 120,
+          // The e2e suite drives the real login/register endpoints many times in
+          // one run; opt out explicitly so rate limits don't mask auth behaviour.
+          skipIf: () => process.env.E2E_DISABLE_THROTTLE === 'true',
         },
       ],
     }),

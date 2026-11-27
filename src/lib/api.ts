@@ -1,10 +1,9 @@
 /**
- * Small API client for the bits of the demo storefront that need the server:
- * Razorpay order creation and signature verification.
+ * Small API client shared by the storefront and the auth store.
  *
- * The rest of the React app still uses seeded local data on purpose, so if the
- * API is offline the storefront keeps working and falls back to Razorpay's
- * amount-only checkout (see `payments.ts`).
+ * Auth uses a short-lived access token (sent as a Bearer header) plus an
+ * HttpOnly refresh cookie handled entirely by the server. The token lives in
+ * memory only — it is never written to localStorage.
  */
 
 const configuredUrl = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
@@ -14,7 +13,7 @@ export const API_URL = configuredUrl || (import.meta.env.DEV ? 'http://localhost
 
 /** The server could not be reached at all (offline or wrong VITE_API_URL). */
 export class ApiUnavailable extends Error {
-  constructor(message = 'The payments service is unreachable.') {
+  constructor(message = 'The service is unreachable right now. Please try again.') {
     super(message);
     this.name = 'ApiUnavailable';
   }
@@ -33,6 +32,23 @@ export class ApiError extends Error {
   }
 }
 
+let accessToken: string | null = null;
+let refreshHandler: (() => Promise<boolean>) | null = null;
+
+/** Set (or clear) the in-memory access token used for authenticated calls. */
+export function setAccessToken(token: string | null) {
+  accessToken = token;
+}
+
+export function getAccessToken() {
+  return accessToken;
+}
+
+/** Registered by the auth store so expired tokens can be refreshed once. */
+export function setRefreshHandler(handler: (() => Promise<boolean>) | null) {
+  refreshHandler = handler;
+}
+
 interface Envelope<T> {
   success?: boolean;
   data?: T;
@@ -46,17 +62,26 @@ interface RequestOptions {
   timeoutMs?: number;
 }
 
-export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, timeoutMs = 8_000 } = options;
+/** Endpoints under this path handle their own auth and must never be retried. */
+const AUTH_PATH = '/api/auth/';
+
+async function send<T>(
+  path: string,
+  options: RequestOptions,
+  retryOnUnauthorized: boolean,
+): Promise<T> {
+  const { method = 'GET', body, timeoutMs = 12_000 } = options;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(`${API_URL}${path}`, {
       method,
+      credentials: 'include',
       headers: {
         Accept: 'application/json',
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal,
@@ -70,6 +95,19 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       const message = Array.isArray(rawMessage)
         ? rawMessage.join(' ')
         : rawMessage || `Request failed (${response.status}).`;
+
+      if (
+        response.status === 401 &&
+        retryOnUnauthorized &&
+        refreshHandler &&
+        !path.startsWith(AUTH_PATH)
+      ) {
+        const refreshed = await refreshHandler();
+        if (refreshed) {
+          return send<T>(path, options, false);
+        }
+      }
+
       throw new ApiError(message, response.status, error?.code);
     }
 
@@ -80,14 +118,18 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   } catch (error) {
     if (error instanceof ApiError) throw error;
     if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new ApiUnavailable('The payments service took too long to respond.');
+      throw new ApiUnavailable('The server took too long to respond. Please try again.');
     }
     throw new ApiUnavailable(
       error instanceof Error && error.message
-        ? `Could not reach the payments service: ${error.message}`
+        ? `Could not reach the server: ${error.message}`
         : undefined,
     );
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+export function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return send<T>(path, options, true);
 }

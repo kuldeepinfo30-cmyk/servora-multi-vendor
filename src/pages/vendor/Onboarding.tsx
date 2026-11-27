@@ -54,7 +54,7 @@ export default function VendorOnboarding() {
     area: 'Andheri West',
     address: '402, Sunrise Business Park, New Link Road',
     phone: user?.phone ?? '+91 98200 41120',
-    email: user?.email ?? 'vendor@servora.demo',
+    email: user?.email ?? '',
     website: 'https://sparklehome.demo',
     about: 'A trained, background-verified cleaning crew serving Mumbai since 2019. We specialise in deep cleans, sofa care and move-in/move-out services.',
   });

@@ -62,9 +62,15 @@ services:
       # storefront creates bookings through the API.
       - key: ENABLE_STOREFRONT_CHECKOUT
         value: "true"
+      # Demo seeding refuses to run in production; keep it explicitly off.
       - key: SEED_DEMO_DATA
-        value: "true"
-      - key: DEMO_PASSWORD
+        value: "false"
+      # Google OAuth 2.0 / OpenID Connect. ID tokens are verified server-side.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
         sync: false
 
   

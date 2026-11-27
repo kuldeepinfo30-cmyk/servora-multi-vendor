@@ -15,11 +15,9 @@ import type {
   Staff,
   Ticket,
   Transaction,
-  User,
   Vendor,
 } from './types';
 import { addDays, iso } from './utils';
-import { OWNER } from './owner';
 
 const img = (id: string, w = 1200) =>
   `https://images.unsplash.com/${id}?auto=format&fit=crop&w=${w}&q=80`;
@@ -1224,12 +1222,6 @@ export const ADDRESSES: Address[] = [
   { id: 'a1', label: 'Home', name: 'Aarav Mehta', line1: 'B-1204, Oberoi Springs', line2: 'New Link Road, Andheri West', city: 'Mumbai', state: 'Maharashtra', pincode: '400053', phone: '+91 98198 22014', isDefault: true },
   { id: 'a2', label: 'Work', name: 'Aarav Mehta', line1: 'WeWork, Raheja Titanium', line2: 'Powai, Mumbai', city: 'Mumbai', state: 'Maharashtra', pincode: '400076', phone: '+91 98198 22014', isDefault: false },
   { id: 'a3', label: 'Other', name: 'Aarav Mehta', line1: 'House 14, Palm Grove Society', line2: 'Juhu Tara Road', city: 'Mumbai', state: 'Maharashtra', pincode: '400049', phone: '+91 98198 22014', isDefault: false },
-];
-
-export const USERS: User[] = [
-  { id: 'u1', name: 'Aarav Mehta', email: 'customer@servora.demo', role: 'customer', phone: '+91 98198 22014', city: 'Mumbai', tone: 'brand' },
-  { id: 'u2', name: 'Neha Kulkarni', email: 'vendor@servora.demo', role: 'vendor', phone: '+91 98200 41120', city: 'Mumbai', tone: 'emerald', vendorId: 'v1' },
-  { id: 'u3', name: OWNER.name, email: 'admin@servora.demo', role: 'admin', phone: '+91 90000 12345', city: 'Bengaluru', tone: 'violet' },
 ];
 
 export const NOTIFICATIONS: Notification[] = [

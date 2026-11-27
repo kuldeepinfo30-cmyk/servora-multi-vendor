@@ -34,12 +34,16 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         name: true,
         role: true,
         status: true,
+        emailVerifiedAt: true,
         vendor: { select: { id: true } },
       },
     });
     if (!user) throw new UnauthorizedException('Your session is no longer valid.');
     if (user.status !== UserStatus.ACTIVE) {
       throw new UnauthorizedException('This account is suspended. Contact support.');
+    }
+    if (!user.emailVerifiedAt) {
+      throw new UnauthorizedException('Please verify your email address before continuing.');
     }
     return {
       id: user.id,

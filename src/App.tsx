@@ -34,6 +34,7 @@ const LoginPage = lazy(() => import('@/pages/auth/Login'));
 const RegisterPage = lazy(() => import('@/pages/auth/Register'));
 const ForgotPasswordPage = lazy(() => import('@/pages/auth/ForgotPassword'));
 const VerifyOtpPage = lazy(() => import('@/pages/auth/VerifyOtp'));
+const AuthCallbackPage = lazy(() => import('@/pages/auth/AuthCallback'));
 
 /* --------------------------------- Customer -------------------------------- */
 const CustomerDashboard = lazy(() => import('@/pages/customer/Dashboard'));
@@ -124,6 +125,7 @@ export default function App() {
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/verify-otp" element={<VerifyOtpPage />} />
+        <Route path="/auth/callback" element={<AuthCallbackPage />} />
 
         {/* Customer portal */}
         <Route path="/customer" element={<ProtectedRoute role="customer" />}>

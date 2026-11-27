@@ -323,6 +323,13 @@ export interface Conversation {
   messages: { id: string; from: 'me' | 'them'; text: string; time: string; attachment?: string }[];
 }
 
+export interface UserVendor {
+  id: string;
+  name: string;
+  slug: string;
+  status: string;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -332,4 +339,10 @@ export interface User {
   city: string;
   tone: Tone;
   vendorId?: string;
+  status?: 'active' | 'blocked' | 'suspended';
+  avatarUrl?: string | null;
+  emailVerified?: boolean;
+  googleLinked?: boolean;
+  createdAt?: string;
+  vendor?: UserVendor | null;
 }

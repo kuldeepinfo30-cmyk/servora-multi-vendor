@@ -63,7 +63,6 @@ async function bootstrap() {
         'Production-oriented API for the Servora multi-vendor local services marketplace.',
         '',
         '**Auth** — use `POST /api/auth/login`, then click Authorize and paste the access token.',
-        '**Demo accounts** — customer@servora.demo / vendor@servora.demo / admin@servora.demo, password `demo1234`.',
         '**Money** — all monetary values are integers in paise (₹1 = 100).',
       ].join('\n'),
     )

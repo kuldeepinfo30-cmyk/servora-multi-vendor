@@ -402,7 +402,7 @@ export class AdminService {
     if (!categoryId) throw new BadRequestException('Create a category before approving vendors.');
 
     const tempPassword = `Servora@${randomBytes(3).toString('hex')}`;
-    const passwordHash = await bcrypt.hash(tempPassword, 10);
+    const passwordHash = await bcrypt.hash(tempPassword, 12);
 
     const result = await this.prisma.$transaction(async (tx) => {
       let user = await tx.user.findUnique({ where: { email: application.email } });
@@ -415,6 +415,8 @@ export class AdminService {
             passwordHash,
             role: Role.VENDOR,
             city: application.city,
+            // Admin approval of the application counts as identity verification.
+            emailVerifiedAt: new Date(),
           },
         });
       }
@@ -857,7 +859,7 @@ export class AdminService {
         email,
         name: dto.name,
         role: Role.ADMIN,
-        passwordHash: await bcrypt.hash(tempPassword, 10),
+        passwordHash: await bcrypt.hash(tempPassword, 12),
         emailVerifiedAt: new Date(),
       },
     });

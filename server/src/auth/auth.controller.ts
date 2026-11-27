@@ -1,9 +1,11 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   Post,
+  Query,
   Req,
   Res,
   UnauthorizedException,
@@ -14,10 +16,10 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { Public } from '../common/decorators';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { AuthService } from './auth.service';
+import { AuthService, type TokenPair } from './auth.service';
 import {
   ChangePasswordDto,
-  DemoLoginDto,
+  GoogleCredentialDto,
   LoginDto,
   OtpRequestDto,
   OtpVerifyDto,
@@ -36,6 +38,26 @@ export class AuthController {
     private readonly config: ConfigService,
   ) {}
 
+  private allowedOrigins() {
+    return (this.config.get<string>('CORS_ORIGINS') ?? 'http://localhost:5175')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean);
+  }
+
+  /**
+   * Defence-in-depth against cross-site requests that ride on the refresh cookie.
+   * SameSite=lax already blocks cross-site POSTs; this rejects mismatched origins too.
+   */
+  private assertTrustedOrigin(req: Request) {
+    const origin = req.get('origin');
+    if (!origin) return; // non-browser clients have no cookie session to abuse
+    const allowed = this.allowedOrigins();
+    if (!allowed.includes(origin) && !allowed.includes('*')) {
+      throw new ForbiddenException('Request origin is not allowed.');
+    }
+  }
+
   private setRefreshCookie(res: Response, token: string, remember = true) {
     res.cookie(REFRESH_COOKIE, token, {
       httpOnly: true,
@@ -47,36 +69,96 @@ export class AuthController {
     });
   }
 
-  @Public()
-  @Post('register')
-  @ApiOperation({ summary: 'Create a customer or vendor account' })
-  async register(@Body() dto: RegisterDto, @Res({ passthrough: true }) res: Response) {
-    const result = await this.auth.register(dto);
-    this.setRefreshCookie(res, result.tokens.refreshToken);
-    return result;
+  private clearRefreshCookie(res: Response) {
+    res.clearCookie(REFRESH_COOKIE, {
+      httpOnly: true,
+      secure: this.config.get('COOKIE_SECURE') === 'true',
+      sameSite: 'lax',
+      domain: this.config.get('COOKIE_DOMAIN') || undefined,
+      path: '/api/auth',
+    });
+  }
+
+  /**
+   * The refresh token is delivered only as an HttpOnly cookie, never in the
+   * JSON body, so page scripts cannot read or persist it.
+   */
+  private withoutRefreshToken<T extends { tokens: TokenPair }>(result: T) {
+    const { refreshToken: _refreshToken, ...tokens } = result.tokens;
+    return { ...result, tokens };
   }
 
   @Public()
-  @Throttle({ default: { limit: 8, ttl: 60_000 } })
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(201)
+  @Post('register')
+  @ApiOperation({ summary: 'Create a customer or vendor account (email verification required)' })
+  async register(@Body() dto: RegisterDto) {
+    // Deliberately no session: the account is unusable until the email is verified.
+    return this.auth.register(dto);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(200)
   @Post('login')
-  @ApiOperation({ summary: 'Sign in and receive access + refresh tokens' })
-  async login(@Body() dto: LoginDto, @Res({ passthrough: true }) res: Response) {
+  @ApiOperation({ summary: 'Sign in with a verified email and password' })
+  async login(@Body() dto: LoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    this.assertTrustedOrigin(req);
     const result = await this.auth.login(dto);
     this.setRefreshCookie(res, result.tokens.refreshToken, dto.remember !== false);
-    return result;
+    return this.withoutRefreshToken(result);
+  }
+
+  // ------------------------------ Google OAuth ------------------------------
+
+  @Public()
+  @Get('google/start')
+  @ApiOperation({ summary: 'Begin the Google redirect flow (state + nonce + PKCE)' })
+  googleStart() {
+    return this.auth.googleStart();
+  }
+
+  @Public()
+  @Get('google/callback')
+  @ApiOperation({ summary: 'Google redirect callback — verifies the ID token server-side' })
+  async googleCallback(
+    @Query('code') code: string,
+    @Query('state') state: string,
+    @Query('error') error: string | undefined,
+    @Res() res: Response,
+  ) {
+    const appUrl = (this.config.get<string>('APP_URL') ?? 'http://localhost:5175').replace(/\/$/, '');
+    if (error || !code || !state) {
+      return res.redirect(`${appUrl}/login?google=cancelled`);
+    }
+    try {
+      const result = await this.auth.googleCallback(code, state);
+      this.setRefreshCookie(res, result.tokens.refreshToken, true);
+      return res.redirect(`${appUrl}/auth/callback?status=ok`);
+    } catch {
+      this.clearRefreshCookie(res);
+      return res.redirect(`${appUrl}/login?google=failed`);
+    }
   }
 
   @Public()
   @Throttle({ default: { limit: 8, ttl: 60_000 } })
   @HttpCode(200)
-  @Post('demo-login')
-  @ApiOperation({ summary: 'One-tap demo login (customer / vendor / admin)' })
-  async demoLogin(@Body() dto: DemoLoginDto, @Res({ passthrough: true }) res: Response) {
-    const result = await this.auth.demoLogin(dto.role);
+  @Post('google')
+  @ApiOperation({ summary: 'Exchange a verified Google ID token for a Servora session' })
+  async googleCredential(
+    @Body() dto: GoogleCredentialDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    this.assertTrustedOrigin(req);
+    const result = await this.auth.googleIdTokenSignIn(dto.credential);
     this.setRefreshCookie(res, result.tokens.refreshToken);
-    return result;
+    return this.withoutRefreshToken(result);
   }
+
+  // -------------------------------- Sessions --------------------------------
 
   @Public()
   @HttpCode(200)
@@ -87,13 +169,17 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
+    this.assertTrustedOrigin(req);
     const token = dto.refreshToken ?? (req.cookies?.[REFRESH_COOKIE] as string | undefined);
     if (!token) throw new UnauthorizedException('No refresh token provided.');
     const result = await this.auth.refresh(token);
     this.setRefreshCookie(res, result.tokens.refreshToken);
-    return result;
+    return this.withoutRefreshToken(result);
   }
 
+  // Public so an expired access token can still terminate the session; the
+  // refresh token is read from the httpOnly cookie and the origin is verified.
+  @Public()
   @HttpCode(200)
   @Post('logout')
   @ApiOperation({ summary: 'Revoke the current refresh token' })
@@ -102,8 +188,9 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    await this.auth.logout(dto.refreshToken ?? (req.cookies?.[REFRESH_COOKIE] as string | undefined));
-    res.clearCookie(REFRESH_COOKIE, { path: '/api/auth' });
+    this.assertTrustedOrigin(req);
+    await this.auth.logout(dto?.refreshToken ?? (req.cookies?.[REFRESH_COOKIE] as string | undefined));
+    this.clearRefreshCookie(res);
     return { loggedOut: true };
   }
 
@@ -123,8 +210,9 @@ export class AuthController {
 
   @Public()
   @Throttle({ default: { limit: 4, ttl: 60_000 } })
+  @HttpCode(200)
   @Post('otp/request')
-  @ApiOperation({ summary: 'Request a 6-digit email code (dev responses include devCode)' })
+  @ApiOperation({ summary: 'Request a 6-digit email code for verification or password reset' })
   requestOtp(@Body() dto: OtpRequestDto) {
     return this.auth.requestOtp(dto);
   }
@@ -140,9 +228,11 @@ export class AuthController {
 
   @Public()
   @HttpCode(200)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('reset-password')
-  @ApiOperation({ summary: 'Set a new password using an OTP-issued token' })
-  resetPassword(@Body() dto: ResetPasswordDto) {
+  @ApiOperation({ summary: 'Set a new password using a single-use reset token' })
+  resetPassword(@Body() dto: ResetPasswordDto, @Req() req: Request) {
+    this.assertTrustedOrigin(req);
     return this.auth.resetPassword(dto);
   }
 }

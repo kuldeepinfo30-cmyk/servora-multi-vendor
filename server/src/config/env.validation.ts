@@ -18,6 +18,23 @@ export function validateEnv(raw: Record<string, unknown>) {
     throw new Error(`Invalid environment:\n- ${errors.join('\n- ')}`);
   }
 
+  // Fail closed in production: no demo data, cookies must be Secure.
+  if (env.NODE_ENV === 'production') {
+    if (env.COOKIE_SECURE !== 'true') {
+      errors.push('COOKIE_SECURE must be "true" in production.');
+    }
+    if (env.SEED_DEMO_DATA === 'true') {
+      errors.push('SEED_DEMO_DATA must be "false" in production.');
+    }
+  }
+  if (Boolean(env.GOOGLE_CLIENT_ID) !== Boolean(env.GOOGLE_CLIENT_SECRET)) {
+    errors.push('GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be provided together.');
+  }
+
+  if (errors.length && env.NODE_ENV === 'production') {
+    throw new Error(`Invalid environment:\n- ${errors.join('\n- ')}`);
+  }
+
   return {
     ...env,
     NODE_ENV: env.NODE_ENV ?? 'development',
@@ -26,6 +43,7 @@ export function validateEnv(raw: Record<string, unknown>) {
     THROTTLE_LIMIT: Number(env.THROTTLE_LIMIT ?? 120),
     JWT_ACCESS_TTL: env.JWT_ACCESS_TTL ?? '15m',
     JWT_REFRESH_TTL: env.JWT_REFRESH_TTL ?? '30d',
-    SEED_DEMO_DATA: env.SEED_DEMO_DATA !== 'false',
+    SEED_DEMO_DATA: env.SEED_DEMO_DATA === 'true',
+    COOKIE_SECURE: env.COOKIE_SECURE ?? (env.NODE_ENV === 'production' ? 'true' : 'false'),
   };
 }

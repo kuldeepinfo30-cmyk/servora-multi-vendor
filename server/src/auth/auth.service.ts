@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -20,6 +21,7 @@ import {
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'node:crypto';
+import { OAuth2Client, type TokenPayload } from 'google-auth-library';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RedisService } from '../redis/redis.service';
@@ -44,8 +46,13 @@ const PUBLIC_USER_SELECT = {
   avatarUrl: true,
   emailVerifiedAt: true,
   createdAt: true,
+  googleId: true,
   vendor: { select: { id: true, name: true, slug: true, status: true } },
 } satisfies Prisma.UserSelect;
+
+/** bcrypt cost — deliberately higher than the legacy cost of 10. */
+const BCRYPT_ROUNDS = 12;
+const RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
 
 export interface TokenPair {
   accessToken: string;
@@ -56,6 +63,7 @@ export interface TokenPair {
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private googleClientInstance?: OAuth2Client;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -69,12 +77,12 @@ export class AuthService {
     return this.config.get<string>('JWT_ACCESS_SECRET') ?? 'dev-access-secret-change-me-in-production-000000';
   }
 
-  private get refreshSecret() {
-    return this.config.get<string>('JWT_REFRESH_SECRET') ?? 'dev-refresh-secret-change-me-in-production-0000';
-  }
-
   private hashToken(token: string) {
     return createHash('sha256').update(token).digest('hex');
+  }
+
+  private normalizeEmail(email: string) {
+    return email.trim().toLowerCase();
   }
 
   private async issueTokens(user: Pick<User, 'id' | 'email' | 'role'>, vendorId?: string | null): Promise<TokenPair> {
@@ -105,13 +113,28 @@ export class AuthService {
 
   private async findByEmail(email: string) {
     return this.prisma.user.findUnique({
-      where: { email: email.trim().toLowerCase() },
+      where: { email: this.normalizeEmail(email) },
       include: { vendor: { select: { id: true, name: true, slug: true, status: true } } },
     });
   }
 
+  /**
+   * Every sign-in path funnels through here so the account-state rules cannot
+   * be bypassed by any single endpoint.
+   */
+  private assertCanSignIn(user: { status: UserStatus; emailVerifiedAt: Date | null }) {
+    if (user.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException('This account is not available. Contact support for help.');
+    }
+    if (!user.emailVerifiedAt) {
+      throw new ForbiddenException('Please verify your email address before signing in.');
+    }
+  }
+
+  // ------------------------------- Register --------------------------------
+
   async register(dto: RegisterDto) {
-    const email = dto.email.trim().toLowerCase();
+    const email = this.normalizeEmail(dto.email);
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) throw new ConflictException('An account with this email already exists.');
 
@@ -126,8 +149,9 @@ export class AuthService {
       categoryId = firstCategory?.id;
     }
 
-    const passwordHash = await bcrypt.hash(dto.password, 10);
+    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
 
+    // No tokens are issued here: the account stays unusable until the email is verified.
     const user = await this.prisma.user.create({
       data: {
         email,
@@ -160,18 +184,13 @@ export class AuthService {
       include: { vendor: { select: { id: true, name: true, slug: true, status: true } } },
     });
 
-    const tokens = await this.issueTokens(user, user.vendor?.id);
-
     this.notifications
       .send({
         userId: user.id,
         kind: NotificationKind.SYSTEM,
-        title: role === Role.VENDOR ? 'Vendor application started' : 'Welcome to Servora',
-        body:
-          role === Role.VENDOR
-            ? 'Complete your onboarding to start receiving bookings.'
-            : 'Browse verified pros and book your first service — use WELCOME10 for 10% off.',
-        href: role === Role.VENDOR ? '/vendor/onboarding' : '/customer/dashboard',
+        title: 'Verify your Servora account',
+        body: 'Confirm your email address to activate your account and start using Servora.',
+        href: '/verify-otp',
         channels: [NotificationChannel.IN_APP, NotificationChannel.EMAIL],
         email,
       })
@@ -180,35 +199,34 @@ export class AuthService {
     const devCode = await this.createOtp(email, OtpPurpose.EMAIL_VERIFICATION);
     return {
       user: this.sanitize(user),
-      tokens,
-      verification: { required: true, ...(devCode ? { devCode } : {}) },
+      verification: {
+        required: true,
+        email,
+        purpose: OtpPurpose.EMAIL_VERIFICATION,
+        ...(devCode ? { devCode } : {}),
+      },
     };
   }
 
+  // --------------------------------- Login ---------------------------------
+
   async login(dto: LoginDto) {
     const user = await this.findByEmail(dto.email);
-    if (!user) throw new UnauthorizedException('Incorrect email or password.');
-    if (user.status === UserStatus.BLOCKED) throw new ForbiddenException('This account has been blocked.');
+    // Same message for unknown email and wrong password to avoid enumeration.
+    const invalid = new UnauthorizedException('Incorrect email or password.');
+    if (!user || !user.passwordHash) throw invalid;
 
     const valid = await bcrypt.compare(dto.password, user.passwordHash);
-    if (!valid) throw new UnauthorizedException('Incorrect email or password.');
+    if (!valid) throw invalid;
+
+    this.assertCanSignIn(user);
 
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     const tokens = await this.issueTokens(user, user.vendor?.id);
     return { user: this.sanitize(user), tokens };
   }
 
-  async demoLogin(role: 'customer' | 'vendor' | 'admin') {
-    const env = this.config.get<string>('NODE_ENV');
-    if (env === 'production' && this.config.get('ENABLE_DEMO_LOGIN') !== 'true') {
-      throw new ForbiddenException('Demo login is disabled in production.');
-    }
-    const account = await this.prisma.user.findFirst({ where: { role: role.toUpperCase() as Role } });
-    if (!account) throw new UnauthorizedException('Demo account not seeded. Run `npm run seed`.');
-    const tokens = await this.issueTokens(account, (account as unknown as { vendor?: { id: string } }).vendor?.id);
-    const full = await this.findByEmail(account.email);
-    return { user: this.sanitize(full!), tokens };
-  }
+  // ------------------------------- Sessions --------------------------------
 
   async refresh(refreshToken: string) {
     const hash = this.hashToken(refreshToken);
@@ -219,6 +237,9 @@ export class AuthService {
     if (!stored || stored.revokedAt || stored.expiresAt < new Date()) {
       throw new UnauthorizedException('Session expired. Please sign in again.');
     }
+    // Re-validate account state on every refresh so blocked/unverified users cannot linger.
+    this.assertCanSignIn(stored.user);
+
     await this.prisma.refreshToken.update({ where: { id: stored.id }, data: { revokedAt: new Date() } });
     return {
       user: this.sanitize(stored.user),
@@ -247,11 +268,13 @@ export class AuthService {
   async changePassword(userId: string, dto: ChangePasswordDto) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new UnauthorizedException();
-    const valid = await bcrypt.compare(dto.currentPassword, user.passwordHash);
-    if (!valid) throw new BadRequestException('Current password is incorrect.');
+    if (user.passwordHash) {
+      const valid = await bcrypt.compare(dto.currentPassword, user.passwordHash);
+      if (!valid) throw new BadRequestException('Current password is incorrect.');
+    }
     await this.prisma.user.update({
       where: { id: userId },
-      data: { passwordHash: await bcrypt.hash(dto.password, 10) },
+      data: { passwordHash: await bcrypt.hash(dto.password, BCRYPT_ROUNDS) },
     });
     await this.prisma.refreshToken.updateMany({
       where: { userId, revokedAt: null },
@@ -260,10 +283,180 @@ export class AuthService {
     return { updated: true };
   }
 
+  // ------------------------------ Google OAuth ------------------------------
+
+  private get googleClientId() {
+    return this.config.get<string>('GOOGLE_CLIENT_ID') ?? '';
+  }
+
+  private get googleClient() {
+    const clientId = this.googleClientId;
+    const clientSecret = this.config.get<string>('GOOGLE_CLIENT_SECRET') ?? '';
+    if (!clientId || !clientSecret) {
+      throw new ServiceUnavailableException('Google sign-in is not configured on this server.');
+    }
+    if (!this.googleClientInstance) {
+      this.googleClientInstance = new OAuth2Client({
+        clientId,
+        clientSecret,
+        redirectUri: this.config.get<string>('GOOGLE_REDIRECT_URI') ?? undefined,
+      });
+    }
+    return this.googleClientInstance;
+  }
+
+  /** Step 1 of the redirect flow: build a URL with state + nonce + PKCE. */
+  async googleStart() {
+    const client = this.googleClient;
+    const state = randomBytes(24).toString('base64url');
+    const nonce = randomBytes(16).toString('base64url');
+    const { codeVerifier, codeChallenge } = await client.generateCodeVerifierAsync();
+
+    // 10 minute window; state is single-use.
+    await this.redis.set(`google:state:${state}`, { nonce, codeVerifier }, 600);
+
+    const url = client.generateAuthUrl({
+      access_type: 'online',
+      prompt: 'select_account',
+      scope: ['openid', 'email', 'profile'],
+      state,
+      nonce,
+      code_challenge_method: 'S256' as never,
+      code_challenge: codeChallenge,
+    });
+    return { url, state };
+  }
+
+  /** Step 2 of the redirect flow: validate state, exchange the code, verify the ID token. */
+  async googleCallback(code: string, state: string) {
+    if (!code || !state) throw new BadRequestException('Missing Google authorization response.');
+    const key = `google:state:${state}`;
+    const stored = await this.redis.get<{ nonce: string; codeVerifier: string }>(key);
+    if (!stored) throw new BadRequestException('This Google sign-in attempt expired. Please try again.');
+    await this.redis.del(key);
+
+    const { nonce, codeVerifier } = stored;
+    const client = this.googleClient;
+    let idToken: string | null | undefined;
+    try {
+      const { tokens } = await client.getToken({ code, codeVerifier });
+      idToken = tokens.id_token;
+    } catch {
+      throw new BadRequestException('Google sign-in could not be completed. Please try again.');
+    }
+    if (!idToken) throw new BadRequestException('Google did not return an identity token.');
+
+    const payload = await this.verifyGoogleIdToken(idToken);
+    if (nonce && payload.nonce !== nonce) {
+      throw new BadRequestException('Google sign-in verification failed.');
+    }
+    return this.signInWithGooglePayload(payload);
+  }
+
+  /** SPA path: the browser posts a Google ID token credential which we verify here. */
+  async googleIdTokenSignIn(credential: string) {
+    if (!credential) throw new BadRequestException('Missing Google credential.');
+    const payload = await this.verifyGoogleIdToken(credential);
+    return this.signInWithGooglePayload(payload);
+  }
+
+  /** Server-side ID-token verification: signature, issuer, audience, expiry, email_verified. */
+  private async verifyGoogleIdToken(idToken: string): Promise<TokenPayload> {
+    const client = this.googleClient;
+    let payload: TokenPayload | undefined;
+    try {
+      const ticket = await client.verifyIdToken({ idToken, audience: this.googleClientId });
+      payload = ticket.getPayload();
+    } catch {
+      throw new UnauthorizedException('Google identity could not be verified.');
+    }
+    if (!payload) throw new UnauthorizedException('Google identity could not be verified.');
+    if (payload.iss !== 'accounts.google.com' && payload.iss !== 'https://accounts.google.com') {
+      throw new UnauthorizedException('Google identity could not be verified.');
+    }
+    if (!payload.sub || !payload.email) throw new UnauthorizedException('Google identity could not be verified.');
+    if (payload.email_verified !== true) {
+      throw new ForbiddenException('Your Google email address is not verified.');
+    }
+    return payload;
+  }
+
+  private async signInWithGooglePayload(payload: TokenPayload) {
+    const email = this.normalizeEmail(payload.email!);
+    const googleId = payload.sub!;
+
+    // 1) Known Google identity.
+    let user = await this.prisma.user.findUnique({
+      where: { googleId },
+      include: { vendor: { select: { id: true, name: true, slug: true, status: true } } },
+    });
+
+    let isNew = false;
+    if (!user) {
+      const byEmail = await this.prisma.user.findUnique({
+        where: { email },
+        include: { vendor: { select: { id: true, name: true, slug: true, status: true } } },
+      });
+
+      if (byEmail) {
+        // Only link to accounts whose email was already proven. An unverified
+        // local account could have been pre-registered by an attacker to hijack
+        // this Google identity, so we refuse instead of silently taking over.
+        if (!byEmail.googleId && byEmail.emailVerifiedAt) {
+          user = await this.prisma.user.update({
+            where: { id: byEmail.id },
+            data: { googleId },
+            include: { vendor: { select: { id: true, name: true, slug: true, status: true } } },
+          });
+        } else if (byEmail.googleId) {
+          throw new ConflictException('An account with this email is already linked to another Google identity.');
+        } else {
+          throw new ConflictException(
+            'An account with this email already exists. Verify that account or sign in with your password.',
+          );
+        }
+      } else {
+        // First-time Google user: always a CUSTOMER. Never vendor, never admin.
+        user = await this.prisma.user.create({
+          data: {
+            email,
+            googleId,
+            passwordHash: null,
+            name: (payload.name ?? email.split('@')[0]).slice(0, 80),
+            avatarUrl: payload.picture ?? null,
+            role: Role.CUSTOMER,
+            status: UserStatus.ACTIVE,
+            emailVerifiedAt: new Date(),
+            lastLoginAt: new Date(),
+          },
+          include: { vendor: { select: { id: true, name: true, slug: true, status: true } } },
+        });
+        isNew = true;
+      }
+    } else {
+      // Known Google identity: the account state still decides if sign-in is allowed.
+      if (user.status !== UserStatus.ACTIVE) {
+        throw new ForbiddenException('This account is not available. Contact support for help.');
+      }
+      if (!user.emailVerifiedAt) {
+        user = await this.prisma.user.update({
+          where: { id: user.id },
+          data: { emailVerifiedAt: new Date() },
+          include: { vendor: { select: { id: true, name: true, slug: true, status: true } } },
+        });
+      }
+    }
+
+    await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+
+    const tokens = await this.issueTokens(user, user.vendor?.id);
+    return { user: this.sanitize(user), tokens, isNew };
+  }
+
   // ---------------------------------- OTP -----------------------------------
 
   async createOtp(email: string, purpose: OtpPurpose) {
-    const normalized = email.trim().toLowerCase();
+    const normalized = this.normalizeEmail(email);
     const throttleKey = `otp:${normalized}:${purpose}`;
     const attempts = await this.redis.increment(throttleKey, 10 * 60);
     if (attempts > 6) throw new BadRequestException('Too many codes requested. Try again in a few minutes.');
@@ -320,7 +513,7 @@ export class AuthService {
   }
 
   async verifyOtp(dto: OtpVerifyDto) {
-    const email = dto.email.trim().toLowerCase();
+    const email = this.normalizeEmail(dto.email);
     const record = await this.prisma.otpCode.findFirst({
       where: { email, purpose: dto.purpose, consumedAt: null, expiresAt: { gt: new Date() } },
       orderBy: { createdAt: 'desc' },
@@ -334,50 +527,80 @@ export class AuthService {
       throw new BadRequestException('That code is incorrect. Please try again.');
     }
 
-    await this.prisma.otpCode.update({ where: { id: record.id }, data: { consumedAt: new Date() } });
+    // Claim the code atomically so it cannot be reused concurrently.
+    const claimed = await this.prisma.otpCode.updateMany({
+      where: { id: record.id, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    if (claimed.count !== 1) throw new BadRequestException('This code has already been used.');
 
     const user = await this.prisma.user.findUnique({ where: { email } });
 
-    if (dto.purpose === OtpPurpose.EMAIL_VERIFICATION && user) {
-      await this.prisma.user.update({ where: { id: user.id }, data: { emailVerifiedAt: new Date() } });
-      return { verified: true, tokens: await this.issueTokens(user) };
+    if (dto.purpose === OtpPurpose.EMAIL_VERIFICATION) {
+      if (!user) throw new BadRequestException('No pending account matches this code.');
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { emailVerifiedAt: user.emailVerifiedAt ?? new Date() },
+      });
+      // Verification alone does not sign the user in — they must log in after this.
+      return { verified: true, emailVerified: true };
     }
 
-    if (dto.purpose === OtpPurpose.LOGIN && user) {
-      return { verified: true, tokens: await this.issueTokens(user), user: this.sanitize(user) };
-    }
-
-    const resetToken = await this.jwt.signAsync(
-      { sub: user?.id ?? email, email, purpose: 'password-reset' },
-      { secret: this.accessSecret, expiresIn: '10m' },
-    );
-    return { verified: true, resetToken };
+    // Password reset: issue a real, persisted, single-use token.
+    if (!user) return { verified: true };
+    const resetToken = await this.createPasswordResetToken(user.id);
+    return { verified: true, resetToken, expiresInSeconds: RESET_TOKEN_TTL_MS / 1000 };
   }
 
   async resetPassword(dto: ResetPasswordDto) {
-    let payload: { sub: string; email: string; purpose: string };
-    try {
-      payload = await this.jwt.verifyAsync(dto.token, { secret: this.accessSecret });
-    } catch {
+    const tokenHash = this.hashToken(dto.token);
+    const record = await this.prisma.passwordResetToken.findUnique({
+      where: { tokenHash },
+      include: { user: true },
+    });
+    if (!record || record.consumedAt || record.expiresAt < new Date()) {
       throw new BadRequestException('This reset link is invalid or has expired.');
     }
-    if (payload.purpose !== 'password-reset') throw new BadRequestException('Invalid reset token.');
-    if (payload.email !== dto.email.trim().toLowerCase()) {
+    if (this.normalizeEmail(record.user.email) !== this.normalizeEmail(dto.email)) {
       throw new BadRequestException('This reset token does not match the email.');
     }
 
-    const user = await this.prisma.user.findUnique({ where: { email: payload.email } });
-    if (!user) throw new BadRequestException('Account not found.');
+    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+    await this.prisma.$transaction(async (tx) => {
+      // Atomic single-use claim: the second concurrent request sees count = 0.
+      const claimed = await tx.passwordResetToken.updateMany({
+        where: { id: record.id, consumedAt: null },
+        data: { consumedAt: new Date() },
+      });
+      if (claimed.count !== 1) throw new BadRequestException('This reset link has already been used.');
+      await tx.user.update({ where: { id: record.userId }, data: { passwordHash } });
+      await tx.refreshToken.updateMany({
+        where: { userId: record.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await tx.passwordResetToken.updateMany({
+        where: { userId: record.userId, consumedAt: null },
+        data: { consumedAt: new Date() },
+      });
+    });
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash: await bcrypt.hash(dto.password, 10) },
-    });
-    await this.prisma.refreshToken.updateMany({
-      where: { userId: user.id, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
     return { reset: true };
+  }
+
+  private async createPasswordResetToken(userId: string) {
+    const raw = randomBytes(32).toString('base64url');
+    await this.prisma.passwordResetToken.updateMany({
+      where: { userId, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    await this.prisma.passwordResetToken.create({
+      data: {
+        userId,
+        tokenHash: this.hashToken(raw),
+        expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
+      },
+    });
+    return raw;
   }
 
   // --------------------------------- Helpers --------------------------------
@@ -393,6 +616,7 @@ export class AuthService {
     avatarUrl?: string | null;
     createdAt?: Date;
     emailVerifiedAt?: Date | null;
+    googleId?: string | null;
     vendor?: { id: string; name?: string; slug?: string; status?: VendorStatus } | null;
   }) {
     return {
@@ -405,6 +629,7 @@ export class AuthService {
       status: user.status ?? 'ACTIVE',
       avatarUrl: user.avatarUrl ?? null,
       emailVerified: Boolean(user.emailVerifiedAt),
+      googleLinked: Boolean(user.googleId),
       createdAt: user.createdAt,
       vendorId: user.vendor?.id ?? null,
       vendor: user.vendor

@@ -9,66 +9,72 @@ import {
   Lock,
   Mail,
   Navigation,
-  ShieldCheck,
-  Store,
-  User,
 } from 'lucide-react';
-import { DEMO_ACCOUNTS, homePathForRole, useAuth } from '@/store/auth';
+import { homePathForRole, startGoogleSignIn, useAuth } from '@/store/auth';
 import { toast } from '@/store/toast';
-import { cn } from '@/lib/utils';
-import { Button, Checkbox, Divider, Input } from '@/components/ui/primitives';
+import { Button, Checkbox, Input } from '@/components/ui/primitives';
 import { LocationBar } from '@/components/LocationBar';
 import { AuthLayout } from './AuthLayout';
 
-const roleIcon = { customer: User, vendor: Store, admin: ShieldCheck };
-
 export default function LoginPage() {
-  const { login, user } = useAuth();
+  const login = useAuth((s) => s.login);
+  const user = useAuth((s) => s.user);
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = params.get('next');
+  const googleStatus = params.get('google');
 
-  const [email, setEmail] = useState('customer@servora.demo');
-  const [password, setPassword] = useState('demo1234');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
   const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [error, setError] = useState<string | null>(() => {
+    if (googleStatus === 'failed') {
+      return 'We could not complete Google sign-in. Please try again or use your email and password.';
+    }
+    if (googleStatus === 'cancelled') return 'Google sign-in was cancelled.';
+    return null;
+  });
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
 
   const safeNext = useMemo(() => (next && next.startsWith('/') ? next : null), [next]);
+  const busy = loading || googleLoading;
 
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
+
     const errs: typeof fieldErrors = {};
     if (!email.trim()) errs.email = 'Enter your email address.';
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) errs.email = 'That email doesn’t look right.';
     if (!password) errs.password = 'Enter your password.';
-    else if (password.length < 4) errs.password = 'Password must be at least 4 characters.';
     setFieldErrors(errs);
     if (Object.keys(errs).length) return;
 
     setLoading(true);
-    window.setTimeout(() => {
-      const result = login(email, password);
+    try {
+      const signedIn = await login(email, password, remember);
+      toast.success(`Welcome back, ${signedIn.name.split(' ')[0]}`, 'Your workspace is ready.');
+      navigate(safeNext ?? homePathForRole(signedIn.role), { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
       setLoading(false);
-      if (!result.ok || !result.user) {
-        setError(result.error ?? 'Unable to sign in. Please try again.');
-        return;
-      }
-      toast.success(`Welcome back, ${result.user.name.split(' ')[0]}`, 'Your demo workspace is ready.');
-      navigate(safeNext ?? homePathForRole(result.user.role), { replace: true });
-    }, 650);
+    }
   };
 
-  const quickLogin = (role: 'customer' | 'vendor' | 'admin') => {
-    const account = DEMO_ACCOUNTS.find((a) => a.role === role)!;
-    setEmail(account.email);
-    setPassword(account.password);
+  const google = async () => {
+    if (busy) return;
     setError(null);
-    setFieldErrors({});
-    toast.info(`${account.label} demo loaded`, account.blurb);
+    setGoogleLoading(true);
+    try {
+      await startGoogleSignIn();
+    } catch (err) {
+      setGoogleLoading(false);
+      setError(err instanceof Error ? err.message : 'Google sign-in is unavailable right now.');
+    }
   };
 
   return (
@@ -82,7 +88,7 @@ export default function LoginPage() {
             Create an account
           </Link>
           {' · '}
-          <Link to="/vendor/onboarding" className="font-semibold text-ink-500 hover:text-brand-700">
+          <Link to="/register?role=vendor" className="font-semibold text-ink-500 hover:text-brand-700">
             List your business
           </Link>
         </p>
@@ -121,7 +127,7 @@ export default function LoginPage() {
           }}
           error={fieldErrors.email}
           icon={<Mail className="h-4 w-4" />}
-          disabled={loading}
+          disabled={busy}
         />
         <div>
           <Input
@@ -137,7 +143,7 @@ export default function LoginPage() {
             }}
             error={fieldErrors.password}
             icon={<Lock className="h-4 w-4" />}
-            disabled={loading}
+            disabled={busy}
             suffix={
               <button
                 type="button"
@@ -157,61 +163,27 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <Button type="submit" size="lg" className="w-full" loading={loading} iconRight={!loading ? <ArrowRight className="h-4 w-4" /> : undefined}>
+        <Button
+          type="submit"
+          size="lg"
+          className="w-full"
+          loading={loading}
+          disabled={busy}
+          iconRight={!loading ? <ArrowRight className="h-4 w-4" /> : undefined}
+        >
           {loading ? 'Signing you in…' : 'Sign in'}
         </Button>
       </form>
 
       <div className="mt-5">
-        <Button
-          variant="outline"
-          size="md"
-          className="w-full"
-          onClick={() => {
-            login('customer@servora.demo', 'demo1234');
-            toast.success('Signed in with demo Google', 'Using the seeded customer account.');
-            navigate('/customer/dashboard');
-          }}
-        >
-          <GoogleIcon /> Continue with Google
+        <Button variant="outline" size="md" className="w-full" onClick={google} disabled={busy} loading={googleLoading}>
+          {!googleLoading && <GoogleIcon />} Continue with Google
         </Button>
       </div>
 
-      <Divider label="Or use a demo account" className="my-5" />
-
-      <div className="space-y-2">
-        {DEMO_ACCOUNTS.map((account) => {
-          const Icon = roleIcon[account.role];
-          const active = email === account.email;
-          return (
-            <button
-              key={account.role}
-              type="button"
-              onClick={() => quickLogin(account.role)}
-              className={cn(
-                'flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition',
-                active
-                  ? 'border-brand-300 bg-brand-50/70'
-                  : 'border-ink-200 bg-white hover:border-brand-200 hover:bg-brand-50/30',
-              )}
-            >
-              <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg', active ? 'bg-brand-600 text-white' : 'bg-ink-100 text-ink-500')}>
-                <Icon className="h-4 w-4" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5 text-[12px] font-bold text-ink-800">
-                  {account.label}
-                  {active && <CheckCircle2 className="h-3 w-3 text-brand-600" />}
-                </span>
-                <span className="block truncate text-[10.5px] text-ink-500">{account.person}</span>
-              </span>
-              <span className="shrink-0 font-mono text-[9.5px] text-ink-400">demo1234</span>
-            </button>
-          );
-        })}
-      </div>
-      <p className="mt-2.5 text-center text-[10px] leading-4 text-ink-400">
-        Demo environment · all data is seeded and resets on a fresh browser profile.
+      <p className="mt-4 text-center text-[10.5px] leading-4 text-ink-400">
+        Customers, vendors and administrators all sign in here. We take you to the workspace
+        that matches your account.
       </p>
 
       <div className="mt-5 rounded-2xl border border-ink-200 bg-white p-3.5">

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowRight,
   BadgeCheck,
   CalendarCheck,
@@ -17,7 +18,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { CITIES } from '@/lib/data';
-import { useAuth } from '@/store/auth';
+import { registerAccount } from '@/store/auth';
 import { toast } from '@/store/toast';
 import { cn } from '@/lib/utils';
 import { ThemeSwitcher } from '@/components/ui/ThemeSwitcher';
@@ -26,12 +27,13 @@ import { Button, Checkbox, Input, Progress, Select } from '@/components/ui/primi
 type AccountType = 'customer' | 'vendor';
 
 export default function RegisterPage() {
-  const { loginAs } = useAuth();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
 
-  const [type, setType] = useState<AccountType>('customer');
+  const [type, setType] = useState<AccountType>(params.get('role') === 'vendor' ? 'vendor' : 'customer');
   const [form, setForm] = useState({
     name: '',
+    businessName: '',
     email: '',
     phone: '',
     city: 'Mumbai',
@@ -41,6 +43,7 @@ export default function RegisterPage() {
   const [show, setShow] = useState(false);
   const [terms, setTerms] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const strength = useMemo(() => {
@@ -60,31 +63,42 @@ export default function RegisterPage() {
     setErrors((prev) => ({ ...prev, [key]: '' }));
   };
 
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+    setFormError(null);
+
     const next: Record<string, string> = {};
     if (form.name.trim().length < 2) next.name = 'Enter your full name.';
+    if (type === 'vendor' && form.businessName.trim().length < 2) next.businessName = 'Enter your business name.';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) next.email = 'Enter a valid email address.';
-    if (!/^[0-9+\s-]{10,15}$/.test(form.phone.trim())) next.phone = 'Enter a valid phone number.';
+    if (!/^[+()\-\s\d]{8,18}$/.test(form.phone.trim())) next.phone = 'Enter a valid phone number.';
     if (form.password.length < 8) next.password = 'Use at least 8 characters.';
-    else if (strength < 2) next.password = 'Add a number or symbol to strengthen your password.';
     if (form.confirm !== form.password) next.confirm = 'Passwords do not match.';
     if (!terms) next.terms = 'Please accept the terms to continue.';
     setErrors(next);
     if (Object.keys(next).length) return;
 
     setLoading(true);
-    window.setTimeout(() => {
-      const user = loginAs(type);
+    try {
+      const result = await registerAccount({
+        name: form.name.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim(),
+        city: form.city,
+        password: form.password,
+        role: type,
+        ...(type === 'vendor' ? { businessName: form.businessName.trim() } : {}),
+      });
+      toast.success('Account created', `We sent a verification code to ${result.verification.email}.`);
+      navigate(`/verify-otp?email=${encodeURIComponent(result.verification.email)}&purpose=EMAIL_VERIFICATION`, {
+        replace: true,
+        state: { devCode: result.verification.devCode, role: type },
+      });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'We could not create your account. Please try again.');
       setLoading(false);
-      toast.success('Account created', `Welcome to Servora, ${form.name.split(' ')[0]}.`);
-      if (type === 'vendor') {
-        toast.info('Next: verify your business', 'Complete the 5-step onboarding to go live.');
-        navigate('/vendor/onboarding');
-      } else {
-        navigate('/customer/dashboard');
-      }
-    }, 800);
+    }
   };
 
   return (
@@ -192,6 +206,13 @@ export default function RegisterPage() {
                 ))}
               </div>
 
+              {formError && (
+                <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+                  <p className="text-[12px] leading-5 text-rose-700">{formError}</p>
+                </div>
+              )}
+
               <form onSubmit={submit} className="mt-5 space-y-3.5" noValidate>
                 <Input
                   label="Full name"
@@ -202,7 +223,21 @@ export default function RegisterPage() {
                   error={errors.name}
                   icon={<User className="h-4 w-4" />}
                   autoComplete="name"
+                  disabled={loading}
                 />
+                {type === 'vendor' && (
+                  <Input
+                    label="Business name"
+                    name="businessName"
+                    placeholder="e.g. SparkleHome Cleaning Co."
+                    value={form.businessName}
+                    onChange={set('businessName')}
+                    error={errors.businessName}
+                    icon={<Store className="h-4 w-4" />}
+                    autoComplete="organization"
+                    disabled={loading}
+                  />
+                )}
                 <Input
                   label="Email address"
                   name="email"
@@ -213,6 +248,7 @@ export default function RegisterPage() {
                   error={errors.email}
                   icon={<Mail className="h-4 w-4" />}
                   autoComplete="email"
+                  disabled={loading}
                 />
                 <div className="grid gap-3.5 sm:grid-cols-2">
                   <Input
@@ -224,6 +260,7 @@ export default function RegisterPage() {
                     error={errors.phone}
                     icon={<Phone className="h-4 w-4" />}
                     autoComplete="tel"
+                    disabled={loading}
                   />
                   <Select label="City" name="city" value={form.city} onChange={set('city')}>
                     {CITIES.map((c) => (
@@ -241,6 +278,7 @@ export default function RegisterPage() {
                   error={errors.password}
                   icon={<Lock className="h-4 w-4" />}
                   autoComplete="new-password"
+                  disabled={loading}
                   suffix={
                     <button type="button" onClick={() => setShow((s) => !s)} className="rounded p-1 text-ink-400 hover:text-ink-700" aria-label="Toggle password visibility">
                       {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -265,6 +303,7 @@ export default function RegisterPage() {
                   error={errors.confirm}
                   icon={<Lock className="h-4 w-4" />}
                   autoComplete="new-password"
+                  disabled={loading}
                 />
 
                 <div>
@@ -287,7 +326,7 @@ export default function RegisterPage() {
                   {errors.terms && <p className="mt-1 text-xs font-medium text-rose-600">{errors.terms}</p>}
                 </div>
 
-                <Button type="submit" size="lg" className="w-full" loading={loading} iconRight={!loading ? <ArrowRight className="h-4 w-4" /> : undefined}>
+                <Button type="submit" size="lg" className="w-full" loading={loading} disabled={loading} iconRight={!loading ? <ArrowRight className="h-4 w-4" /> : undefined}>
                   {loading ? 'Creating account…' : type === 'vendor' ? 'Create vendor account' : 'Create customer account'}
                 </Button>
               </form>
@@ -298,7 +337,7 @@ export default function RegisterPage() {
                     <MapPin className="h-3.5 w-3.5" /> What happens next
                   </p>
                   <ol className="mt-2 space-y-1.5">
-                    {['Verify your business details', 'Add services and availability', 'Get approved and start earning'].map((s, i) => (
+                    {['Verify your email address', 'Complete your business onboarding', 'Get approved and start earning'].map((s, i) => (
                       <li key={s} className="flex items-center gap-2 text-[11px] text-brand-800">
                         <span className="flex h-4 w-4 items-center justify-center rounded-full bg-brand-600 text-[8.5px] font-bold text-white">{i + 1}</span>
                         {s}

@@ -1,12 +1,12 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Home, LockKeyhole, ShieldAlert } from 'lucide-react';
+import { ArrowRight, Home, LockKeyhole, ShieldAlert } from 'lucide-react';
 import { homePathForRole, useAuth } from '@/store/auth';
 import { buttonStyles, Card } from '@/components/ui/primitives';
 import { Logo } from '@/components/marketplace';
 import { toast } from '@/store/toast';
 
 export default function ForbiddenPage() {
-  const { user, logout, loginAs } = useAuth();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const attempted = (location.state as { attempted?: string; from?: string } | null)?.attempted;
@@ -59,8 +59,8 @@ export default function ForbiddenPage() {
               <button
                 type="button"
                 onClick={() => {
-                  logout();
-                  toast.info('Signed out', 'You can sign in with a different demo account.');
+                  void logout();
+                  toast.info('Signed out', 'You can sign in with a different account.');
                   navigate('/login');
                 }}
                 className={buttonStyles({ variant: 'ghost', size: 'sm' })}
@@ -69,34 +69,17 @@ export default function ForbiddenPage() {
               </button>
             </div>
 
-            {user && (
-              <div className="mt-5 border-t border-ink-100 pt-4">
-                <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-ink-400">
-                  Or explore a demo portal
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {(['customer', 'vendor', 'admin'] as const)
-                    .filter((r) => r !== user.role)
-                    .map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        onClick={() => {
-                          loginAs(r);
-                          navigate(homePathForRole(r));
-                          toast.info(`Switched to ${r}`, 'Using the seeded demo account.');
-                        }}
-                        className="rounded-lg border border-ink-200 px-3 py-1.5 text-[11px] font-semibold capitalize text-ink-600 transition hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700"
-                      >
-                        {r} portal
-                      </button>
-                    ))}
-                  <Link to="/login" className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold text-ink-400 hover:text-ink-700">
-                    <ArrowLeft className="h-3 w-3" /> Sign in
-                  </Link>
-                </div>
-              </div>
-            )}
+            <div className="mt-5 border-t border-ink-100 pt-4">
+              <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-ink-400">
+                Need a different portal?
+              </p>
+              <Link
+                to="/login"
+                className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold text-ink-500 hover:text-brand-700"
+              >
+                <ArrowRight className="h-3 w-3" /> Sign in with the right account
+              </Link>
+            </div>
           </div>
         </Card>
         <p className="mt-4 text-center text-[10.5px] text-ink-400">
