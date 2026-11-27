@@ -13,7 +13,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import type { Request, Response } from 'express';
+import type { CookieOptions, Request, Response } from 'express';
 import { Public } from '../common/decorators';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AuthService, type TokenPair } from './auth.service';
@@ -58,25 +58,31 @@ export class AuthController {
     }
   }
 
-  private setRefreshCookie(res: Response, token: string, remember = true) {
-    res.cookie(REFRESH_COOKIE, token, {
+  /**
+   * `lax` works when the SPA and API share a site (local dev, same domain).
+   * A Vercel front end calling a Render API is cross-site, so it needs `none`
+   * (which browsers only accept together with `Secure`).
+   */
+  private cookieOptions(): CookieOptions {
+    const sameSite = (this.config.get<string>('COOKIE_SAME_SITE') ?? 'lax') as CookieOptions['sameSite'];
+    return {
       httpOnly: true,
       secure: this.config.get('COOKIE_SECURE') === 'true',
-      sameSite: 'lax',
+      sameSite,
       domain: this.config.get('COOKIE_DOMAIN') || undefined,
-      maxAge: remember ? 30 * 24 * 60 * 60 * 1000 : undefined,
       path: '/api/auth',
+    };
+  }
+
+  private setRefreshCookie(res: Response, token: string, remember = true) {
+    res.cookie(REFRESH_COOKIE, token, {
+      ...this.cookieOptions(),
+      maxAge: remember ? 30 * 24 * 60 * 60 * 1000 : undefined,
     });
   }
 
   private clearRefreshCookie(res: Response) {
-    res.clearCookie(REFRESH_COOKIE, {
-      httpOnly: true,
-      secure: this.config.get('COOKIE_SECURE') === 'true',
-      sameSite: 'lax',
-      domain: this.config.get('COOKIE_DOMAIN') || undefined,
-      path: '/api/auth',
-    });
+    res.clearCookie(REFRESH_COOKIE, this.cookieOptions());
   }
 
   /**

@@ -46,6 +46,10 @@ services:
         value: 30d
       - key: COOKIE_SECURE
         value: "true"
+      # The Vercel SPA is a different site from the API, so the refresh cookie
+      # must be SameSite=None (browsers require Secure alongside it).
+      - key: COOKIE_SAME_SITE
+        value: none
       # Production cookies must be sent to the API's own host, not the front end's.
       - key: COOKIE_DOMAIN
         sync: false

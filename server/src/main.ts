@@ -1,5 +1,6 @@
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
@@ -9,12 +10,18 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     // Razorpay webhooks need the raw request body for signature verification.
     rawBody: true,
   });
   const config = app.get(ConfigService);
   const logger = new Logger('Bootstrap');
+
+  // Render terminates TLS in front of the container; without this the throttler
+  // sees the proxy's IP for every request and Secure cookies are mis-detected.
+  if (config.get('NODE_ENV') === 'production') {
+    app.set('trust proxy', 1);
+  }
 
   app.use(
     helmet({
